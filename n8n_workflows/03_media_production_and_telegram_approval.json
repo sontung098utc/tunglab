@@ -1,0 +1,232 @@
+{
+  "name": "03_GUSTONN_AI_Media_Production_and_Telegram_Approval",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "wf03-node-01",
+      "name": "Schedule Every 30 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [180, 260]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, pillar, topic_title, hook_3s, short_script_json, cta_comment\nFROM public.content_pipeline\nWHERE status = 'Rendering' AND short_script_json IS NOT NULL\nORDER BY viral_score DESC, id ASC\nLIMIT 1;"
+      },
+      "id": "wf03-node-02",
+      "name": "Fetch Next Render Job",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [420, 260],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.MEDIA_WORKER_URL || 'http://media-worker:8000') + '/render-short' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ record_id: 'rec_' + $json.id, tts_provider: 'edge', voice: 'vi-VN-NamMinhNeural', image_provider: 'pillow', allow_silent_fallback: false, script: $json.short_script_json }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "wf03-node-03",
+      "name": "Render Video via CPU Media Worker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 260],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.content_pipeline\nSET video_url = $2,\n    status = 'Pending_Approval'\nWHERE id = $1\nRETURNING id, topic_title, video_url, cta_comment;",
+        "options": {
+          "queryReplacement": "={{ [$('Fetch Next Render Job').item.json.id, $json.video_url] }}"
+        }
+      },
+      "id": "wf03-node-04",
+      "name": "Save Video URL & Pending Approval",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [940, 200],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_ADMIN_CHAT_ID, text: '🎬 [GUSTONN AI] Video mới chờ duyệt #' + $json.id + '\\n📌 Chủ đề: ' + $json.topic_title + '\\n🔗 Video: ' + $json.video_url + '\\n💬 CTA: ' + ($json.cta_comment || ''), reply_markup: { inline_keyboard: [[ { text: '✅ Duyệt Đăng', callback_data: 'approve:' + $json.id }, { text: '❌ Từ Chối', callback_data: 'reject:' + $json.id } ]] } }) }}"
+      },
+      "id": "wf03-node-05",
+      "name": "Send Telegram Approval Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1200, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_ADMIN_CHAT_ID, text: '🚨 [GUSTONN AI] LỖI RENDER VIDEO #' + ($('Fetch Next Render Job').item.json.id || 'N/A') + '\\n📌 Chủ đề: ' + ($('Fetch Next Render Job').item.json.topic_title || 'N/A') + '\\n❌ Chi tiết lỗi media-worker: ' + ($json.error?.message || $json.message || JSON.stringify($json)) }) }}"
+      },
+      "id": "wf03-node-09",
+      "name": "Notify Telegram Render Error",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [940, 380]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "gustonn-telegram-approval",
+        "responseMode": "onReceived"
+      },
+      "id": "wf03-node-06",
+      "name": "Telegram Approval Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [180, 560]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cb = $input.item.json.body?.callback_query?.data || $input.item.json.callback_data || '';\nconst [action, idStr] = cb.split(':');\nconst id = Number(idStr);\nconst nextStatus = action === 'approve' ? 'Approved' : 'Rejected';\nreturn [{ json: { id, status: nextStatus } }];"
+      },
+      "id": "wf03-node-07",
+      "name": "Parse Telegram Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 560]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.content_pipeline\nSET status = $2\nWHERE id = $1\nRETURNING id, status;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.status] }}"
+        }
+      },
+      "id": "wf03-node-08",
+      "name": "Update Approval Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [700, 560],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Every 30 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Fetch Next Render Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Next Render Job": {
+      "main": [
+        [
+          {
+            "node": "Render Video via CPU Media Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Video via CPU Media Worker": {
+      "main": [
+        [
+          {
+            "node": "Save Video URL & Pending Approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify Telegram Render Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Video URL & Pending Approval": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Approval Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Approval Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Telegram Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Telegram Callback": {
+      "main": [
+        [
+          {
+            "node": "Update Approval Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Ho_Chi_Minh"
+  },
+  "pinData": {},
+  "versionId": "wf03-v2-gustonn-ai",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

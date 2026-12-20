@@ -1,0 +1,214 @@
+{
+  "name": "02_GUSTONN_AI_Content_Script_Factory",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "wf02-node-01",
+      "name": "Schedule Daily 08:30 VN",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [180, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, publish_date, pillar, topic_title, source_url, viral_score\nFROM public.content_pipeline\nWHERE status = 'New'\nORDER BY viral_score DESC, id ASC\nLIMIT 3;"
+      },
+      "id": "wf02-node-02",
+      "name": "Fetch New Topics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [420, 300],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.content_pipeline\nSET status = 'Scripting'\nWHERE id = $1\nRETURNING id, pillar, topic_title, source_url;",
+        "options": {
+          "queryReplacement": "={{ [$json.id] }}"
+        }
+      },
+      "id": "wf02-node-03",
+      "name": "Mark Status Scripting",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [660, 300],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT offer_code, offer_type, offer_name, cta_template, target_url, priority\nFROM public.monetization_offers\nWHERE is_active = TRUE AND (pillar = $1 OR pillar = 'ALL')\nORDER BY priority DESC\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.pillar] }}"
+        }
+      },
+      "id": "wf02-node-04",
+      "name": "Fetch Active Monetization Offer",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [900, 300],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.OPENAI_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'gpt-4o-mini', response_format: { type: 'json_object' }, messages: [ { role: 'system', content: 'Bạn là Giám đốc Nội dung Công nghệ 5.0 của thương hiệu GUSTONN AI. Viết 100% tiếng Việt tự nhiên, sắc bén. Trả về JSON gồm: hook_3s, short_script_json (title, hook_3s, total_duration_s, music_mood, scenes[{scene_id, duration_s, narration, on_screen_text, visual_prompt}], cta_end), fb_post_text, yt_title, yt_description, tiktok_caption, hashtags.' }, { role: 'user', content: 'Chủ đề: ' + $('Mark Status Scripting').item.json.topic_title + ' | Trụ cột: ' + $('Mark Status Scripting').item.json.pillar + ' | CTA mục tiêu: ' + ($json.cta_template || '').replace('{{target_url}}', $json.target_url || '') } ] }) }}"
+      },
+      "id": "wf02-node-05",
+      "name": "Generate Vietnamese Script via AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const topic = $('Mark Status Scripting').item.json;\nconst offer = $('Fetch Active Monetization Offer').item.json || {};\nconst raw = $input.item.json.choices?.[0]?.message?.content || '{}';\nconst parsed = JSON.parse(raw);\nconst resolvedCta = (offer.cta_template || 'Theo dõi GUSTONN AI ngay!').replace('{{target_url}}', offer.target_url || 'https://gustonn.ai');\nif (parsed.short_script_json) {\n  parsed.short_script_json.cta_end = resolvedCta;\n}\nreturn [{\n  json: {\n    id: topic.id,\n    hook_3s: parsed.hook_3s || topic.topic_title,\n    short_script_json: parsed.short_script_json || { title: topic.topic_title, hook_3s: topic.topic_title, total_duration_s: 18, music_mood: 'futuristic_upbeat', scenes: [], cta_end: resolvedCta },\n    fb_post_text: parsed.fb_post_text || topic.topic_title,\n    yt_title: parsed.yt_title || topic.topic_title,\n    yt_description: parsed.yt_description || resolvedCta,\n    tiktok_caption: parsed.tiktok_caption || topic.topic_title,\n    hashtags: parsed.hashtags || '#GUSTONNAI #CongNghe50 #AIAutomation',\n    cta_comment: resolvedCta\n  }\n}];"
+      },
+      "id": "wf02-node-06",
+      "name": "Bind Active Offer CTA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1380, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.content_pipeline\nSET hook_3s = $2,\n    short_script_json = $3::jsonb,\n    fb_post_text = $4,\n    yt_title = $5,\n    yt_description = $6,\n    tiktok_caption = $7,\n    hashtags = $8,\n    cta_comment = $9,\n    status = 'Rendering'\nWHERE id = $1\nRETURNING id, status, hook_3s;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.hook_3s, JSON.stringify($json.short_script_json), $json.fb_post_text, $json.yt_title, $json.yt_description, $json.tiktok_caption, $json.hashtags, $json.cta_comment] }}"
+        }
+      },
+      "id": "wf02-node-07",
+      "name": "Save Script & Queue Render",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1620, 300],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Daily 08:30 VN": {
+      "main": [
+        [
+          {
+            "node": "Fetch New Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch New Topics": {
+      "main": [
+        [
+          {
+            "node": "Mark Status Scripting",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Status Scripting": {
+      "main": [
+        [
+          {
+            "node": "Fetch Active Monetization Offer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Active Monetization Offer": {
+      "main": [
+        [
+          {
+            "node": "Generate Vietnamese Script via AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Vietnamese Script via AI": {
+      "main": [
+        [
+          {
+            "node": "Bind Active Offer CTA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bind Active Offer CTA": {
+      "main": [
+        [
+          {
+            "node": "Save Script & Queue Render",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Ho_Chi_Minh"
+  },
+  "pinData": {},
+  "versionId": "wf02-v1-gustonn-ai",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

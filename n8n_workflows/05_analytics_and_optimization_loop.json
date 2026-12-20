@@ -1,0 +1,177 @@
+{
+  "name": "05_GUSTONN_AI_Analytics_and_Optimization_Loop",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 21 * * 0"
+            }
+          ]
+        }
+      },
+      "id": "wf05-node-01",
+      "name": "Schedule Sunday 21:00 VN",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [180, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH recent AS (\n  SELECT id, pillar, topic_title, views_7d, retention_3s_pct, clicks_7d\n  FROM public.content_pipeline\n  WHERE status = 'Published'\n    AND publish_date >= CURRENT_DATE - INTERVAL '7 days'\n),\npillar_rank AS (\n  SELECT pillar, SUM(views_7d) AS pillar_views\n  FROM recent\n  GROUP BY pillar\n  ORDER BY pillar_views DESC\n  LIMIT 1\n),\ntop_posts AS (\n  SELECT id, pillar, topic_title, views_7d, retention_3s_pct, clicks_7d\n  FROM recent\n  ORDER BY views_7d DESC, clicks_7d DESC\n  LIMIT 5\n)\nSELECT\n  (CURRENT_DATE - INTERVAL '7 days')::date AS week_start,\n  CURRENT_DATE AS week_end,\n  COUNT(*)::int AS total_published,\n  COALESCE(SUM(views_7d), 0)::bigint AS total_views_7d,\n  COALESCE(ROUND(AVG(retention_3s_pct), 2), 0.00) AS avg_retention_3s_pct,\n  COALESCE(SUM(clicks_7d), 0)::int AS total_clicks_7d,\n  (SELECT pillar FROM pillar_rank) AS top_pillar,\n  COALESCE((SELECT jsonb_agg(to_jsonb(top_posts)) FROM top_posts), '[]'::jsonb) AS top_performers_json\nFROM recent;"
+      },
+      "id": "wf05-node-02",
+      "name": "Aggregate 7-Day Metrics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [440, 300],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.OPENAI_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'gpt-4o-mini', response_format: { type: 'json_object' }, messages: [ { role: 'system', content: 'Bạn là Growth Analyst cho thương hiệu GUSTONN AI. Phân tích dữ liệu tuần bằng tiếng Việt và trả về JSON gồm: ai_analysis_markdown (chuỗi Markdown tóm tắt hiệu suất và bài học), next_week_action_plan_json (object gồm focus_pillar, hook_experiments[], cta_experiments[]).' }, { role: 'user', content: JSON.stringify($json) } ] }) }}"
+      },
+      "id": "wf05-node-03",
+      "name": "Generate Weekly AI Optimization Plan",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const metrics = $('Aggregate 7-Day Metrics').item.json;\nconst raw = $input.item.json.choices?.[0]?.message?.content || '{}';\nlet parsed = {};\ntry { parsed = JSON.parse(raw); } catch (e) { parsed = {}; }\nreturn [{\n  json: {\n    week_start: metrics.week_start,\n    week_end: metrics.week_end,\n    total_published: metrics.total_published || 0,\n    total_views_7d: metrics.total_views_7d || 0,\n    avg_retention_3s_pct: metrics.avg_retention_3s_pct || 0,\n    total_clicks_7d: metrics.total_clicks_7d || 0,\n    top_pillar: metrics.top_pillar || 'AI_Automation',\n    top_performers_json: metrics.top_performers_json || [],\n    ai_analysis_markdown: parsed.ai_analysis_markdown || 'Chưa có đủ dữ liệu tuần này.',\n    next_week_action_plan_json: parsed.next_week_action_plan_json || { focus_pillar: 'AI_Automation', hook_experiments: [], cta_experiments: [] }\n  }\n}];"
+      },
+      "id": "wf05-node-04",
+      "name": "Format Weekly Optimization Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.weekly_optimization_logs (\n  week_start, week_end, total_published, total_views_7d,\n  avg_retention_3s_pct, total_clicks_7d, top_pillar,\n  top_performers_json, ai_analysis_markdown, next_week_action_plan_json\n) VALUES (\n  $1::date, $2::date, $3::int, $4::bigint,\n  $5::numeric, $6::int, $7,\n  $8::jsonb, $9, $10::jsonb\n)\nRETURNING id, week_start, week_end, total_published, total_views_7d, top_pillar;",
+        "options": {
+          "queryReplacement": "={{ [$json.week_start, $json.week_end, $json.total_published, $json.total_views_7d, $json.avg_retention_3s_pct, $json.total_clicks_7d, $json.top_pillar, JSON.stringify($json.top_performers_json), $json.ai_analysis_markdown, JSON.stringify($json.next_week_action_plan_json)] }}"
+        }
+      },
+      "id": "wf05-node-05",
+      "name": "Insert weekly_optimization_logs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1220, 300],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_ADMIN_CHAT_ID, text: '📊 [GUSTONN AI] Báo cáo tối ưu tuần (' + $json.week_start + ' → ' + $json.week_end + ')\\n✅ Đã xuất bản: ' + $json.total_published + ' video\\n👀 Tổng lượt xem 7d: ' + $json.total_views_7d + '\\n🏆 Trụ cột dẫn đầu: ' + ($json.top_pillar || 'N/A') }) }}"
+      },
+      "id": "wf05-node-06",
+      "name": "Send Weekly Telegram Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1480, 300]
+    }
+  ],
+  "connections": {
+    "Schedule Sunday 21:00 VN": {
+      "main": [
+        [
+          {
+            "node": "Aggregate 7-Day Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate 7-Day Metrics": {
+      "main": [
+        [
+          {
+            "node": "Generate Weekly AI Optimization Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Weekly AI Optimization Plan": {
+      "main": [
+        [
+          {
+            "node": "Format Weekly Optimization Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Weekly Optimization Log": {
+      "main": [
+        [
+          {
+            "node": "Insert weekly_optimization_logs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert weekly_optimization_logs": {
+      "main": [
+        [
+          {
+            "node": "Send Weekly Telegram Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Ho_Chi_Minh"
+  },
+  "pinData": {},
+  "versionId": "wf05-v1-gustonn-ai",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

@@ -1,0 +1,294 @@
+{
+  "name": "04_GUSTONN_AI_Multiplatform_Publisher",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 11,19 * * *"
+            }
+          ]
+        }
+      },
+      "id": "wf04-node-01",
+      "name": "Schedule 11:30 & 19:30 VN",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [160, 320]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, pillar, topic_title, fb_post_text, yt_title, yt_description, tiktok_caption, hashtags, cta_comment, video_url\nFROM public.content_pipeline\nWHERE status = 'Approved' AND video_url IS NOT NULL\nORDER BY publish_date ASC, viral_score DESC\nLIMIT 1;"
+      },
+      "id": "wf04-node-02",
+      "name": "Fetch Approved Content",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [400, 320],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT offer_code, offer_type, offer_name, cta_template, target_url, priority\nFROM public.monetization_offers\nWHERE is_active = TRUE AND (pillar = $1 OR pillar = 'ALL')\nORDER BY priority DESC\nLIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.pillar] }}"
+        }
+      },
+      "id": "wf04-node-03",
+      "name": "Fetch Active Offer Switch",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [640, 320],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const post = $('Fetch Approved Content').item.json;\nconst offer = $input.item.json || {};\nconst activeCta = (offer.cta_template || post.cta_comment || 'Theo dõi GUSTONN AI ngay!').replace('{{target_url}}', offer.target_url || 'https://gustonn.ai');\nreturn [{\n  json: {\n    ...post,\n    offer_code: offer.offer_code || 'DEFAULT',\n    cta_comment: activeCta,\n    fb_message: `${post.fb_post_text || post.topic_title}\\n\\n${activeCta}\\n\\n${post.hashtags || ''}`.trim(),\n    yt_full_description: `${post.yt_description || post.topic_title}\\n\\n👉 ${activeCta}\\n\\n${post.hashtags || ''}`.trim(),\n    tiktok_full_caption: `${post.tiktok_caption || post.topic_title} ${post.hashtags || ''}`.trim()\n  }\n}];"
+      },
+      "id": "wf04-node-04",
+      "name": "Prepare Multiplatform Payloads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v20.0/{{$env.FB_PAGE_ID}}/videos",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ file_url: $json.video_url, description: $json.fb_message, access_token: $env.FB_PAGE_ACCESS_TOKEN }) }}"
+      },
+      "id": "wf04-node-05",
+      "name": "Publish Facebook Fanpage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 140]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/youtube/v3/videos?part=snippet,status",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.YT_ACCESS_TOKEN}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ snippet: { title: $json.yt_title || $json.topic_title, description: $json.yt_full_description, categoryId: '28' }, status: { privacyStatus: 'public' } }) }}"
+      },
+      "id": "wf04-node-06",
+      "name": "Publish YouTube Shorts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://open.tiktokapis.com/v2/post/publish/video/init/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.TIKTOK_ACCESS_TOKEN}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ post_info: { title: $json.tiktok_full_caption, privacy_level: 'PUBLIC_TO_EVERYONE' }, source_info: { source: 'PULL_FROM_URL', video_url: $json.video_url } }) }}"
+      },
+      "id": "wf04-node-07",
+      "name": "Publish TikTok Video",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 500]
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $('Prepare Multiplatform Payloads').item.json;\nconst fbId = $('Publish Facebook Fanpage').first()?.json?.id || 'fb_pending';\nconst ytId = $('Publish YouTube Shorts').first()?.json?.id || 'yt_pending';\nconst ttId = $('Publish TikTok Video').first()?.json?.data?.publish_id || 'tt_pending';\nreturn [{ json: { id: payload.id, topic_title: payload.topic_title, offer_code: payload.offer_code, cta_comment: payload.cta_comment, fb_post_id: String(fbId), yt_video_id: String(ytId), tiktok_post_id: String(ttId) } }];"
+      },
+      "id": "wf04-node-08",
+      "name": "Collect Platform Post IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1400, 320]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE public.content_pipeline\nSET fb_post_id = $2,\n    yt_video_id = $3,\n    tiktok_post_id = $4,\n    cta_comment = $5,\n    status = 'Published'\nWHERE id = $1\nRETURNING id, status, fb_post_id, yt_video_id, tiktok_post_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.fb_post_id, $json.yt_video_id, $json.tiktok_post_id, $json.cta_comment] }}"
+        }
+      },
+      "id": "wf04-node-09",
+      "name": "Mark Published in Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1640, 320],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_ADMIN_CHAT_ID, text: '🚀 [GUSTONN AI] Đã xuất bản đa nền tảng #' + $json.id + '\\nFB: ' + $json.fb_post_id + '\\nYT: ' + $json.yt_video_id + '\\nTikTok: ' + $json.tiktok_post_id }) }}"
+      },
+      "id": "wf04-node-10",
+      "name": "Notify Telegram Published",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1880, 320]
+    }
+  ],
+  "connections": {
+    "Schedule 11:30 & 19:30 VN": {
+      "main": [
+        [
+          {
+            "node": "Fetch Approved Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Approved Content": {
+      "main": [
+        [
+          {
+            "node": "Fetch Active Offer Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Active Offer Switch": {
+      "main": [
+        [
+          {
+            "node": "Prepare Multiplatform Payloads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Multiplatform Payloads": {
+      "main": [
+        [
+          {
+            "node": "Publish Facebook Fanpage",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Publish YouTube Shorts",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Publish TikTok Video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish Facebook Fanpage": {
+      "main": [
+        [
+          {
+            "node": "Collect Platform Post IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish YouTube Shorts": {
+      "main": [
+        [
+          {
+            "node": "Collect Platform Post IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish TikTok Video": {
+      "main": [
+        [
+          {
+            "node": "Collect Platform Post IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Platform Post IDs": {
+      "main": [
+        [
+          {
+            "node": "Mark Published in Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Published in Postgres": {
+      "main": [
+        [
+          {
+            "node": "Notify Telegram Published",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Ho_Chi_Minh"
+  },
+  "pinData": {},
+  "versionId": "wf04-v1-gustonn-ai",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

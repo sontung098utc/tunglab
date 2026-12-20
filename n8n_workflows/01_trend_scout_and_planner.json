@@ -1,0 +1,139 @@
+{
+  "name": "01_GUSTONN_AI_Trend_Scout_and_Planner",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "wf01-node-01",
+      "name": "Schedule Daily 07:00 VN",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://hnrss.org/newest?q=AI+OR+Automation+OR+Agent",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "wf01-node-02",
+      "name": "Fetch Tech 5.0 RSS Feed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const xml = $input.first().json.data || '';\nconst items = [...xml.matchAll(/<item>[\\s\\S]*?<title>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?<\\/title>[\\s\\S]*?<link>(.*?)<\\/link>[\\s\\S]*?<\\/item>/g)];\nconst today = new Date().toISOString().slice(0, 10);\nconst out = [];\nfor (const m of items.slice(0, 8)) {\n  const title = (m[1] || '').replace(/<[^>]+>/g, '').trim();\n  const link = (m[2] || '').trim();\n  if (!title || !link) continue;\n  const lower = title.toLowerCase();\n  let pillar = 'Trend_5.0';\n  let score = 7;\n  if (lower.includes('agent') || lower.includes('workflow') || lower.includes('automation') || lower.includes('n8n')) {\n    pillar = 'AI_Automation';\n    score = 9;\n  } else if (lower.includes('revenue') || lower.includes('saas') || lower.includes('startup') || lower.includes('money') || lower.includes('b2b')) {\n    pillar = 'Monetization_Case';\n    score = 8;\n  }\n  out.push({\n    json: {\n      publish_date: today,\n      pillar,\n      topic_title: `[Công nghệ 5.0] ${title}`,\n      source_url: link,\n      viral_score: score,\n      status: 'New'\n    }\n  });\n}\nreturn out;"
+      },
+      "id": "wf01-node-03",
+      "name": "Score & Classify Pillars",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.content_pipeline (publish_date, pillar, topic_title, source_url, viral_score, status)\nVALUES ($1::date, $2, $3, $4, $5::smallint, 'New')\nON CONFLICT (source_url) DO NOTHING\nRETURNING id, pillar, topic_title, viral_score;",
+        "options": {
+          "queryReplacement": "={{ [$json.publish_date, $json.pillar, $json.topic_title, $json.source_url, $json.viral_score] }}"
+        }
+      },
+      "id": "wf01-node-04",
+      "name": "Insert New Topics to Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [940, 300],
+      "credentials": {
+        "postgres": {
+          "id": "gustonn-postgres",
+          "name": "GUSTONN Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chat_id: $env.TELEGRAM_ADMIN_CHAT_ID, text: '📡 [GUSTONN AI] Đã săn xong xu hướng Công nghệ 5.0 hôm nay. Đã nạp ' + $items().length + ' chủ đề mới vào content_pipeline.' }) }}"
+      },
+      "id": "wf01-node-05",
+      "name": "Notify Telegram Daily Plan",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1180, 300]
+    }
+  ],
+  "connections": {
+    "Schedule Daily 07:00 VN": {
+      "main": [
+        [
+          {
+            "node": "Fetch Tech 5.0 RSS Feed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Tech 5.0 RSS Feed": {
+      "main": [
+        [
+          {
+            "node": "Score & Classify Pillars",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score & Classify Pillars": {
+      "main": [
+        [
+          {
+            "node": "Insert New Topics to Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert New Topics to Postgres": {
+      "main": [
+        [
+          {
+            "node": "Notify Telegram Daily Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Ho_Chi_Minh"
+  },
+  "pinData": {},
+  "versionId": "wf01-v1-gustonn-ai",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

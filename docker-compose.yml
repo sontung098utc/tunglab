@@ -1,0 +1,157 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tunglab-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-gustonn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gustonn_secret_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-gustonn_ai}
+      TZ: ${TZ:-Asia/Ho_Chi_Minh}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init_db.sql:/docker-entrypoint-initdb.d/01_init_db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gustonn} -d ${POSTGRES_DB:-gustonn_ai}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 1024M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+    networks:
+      - tunglab_net
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: tunglab-n8n
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      media-worker:
+        condition: service_healthy
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:-gustonn_ai}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:-gustonn}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:-gustonn_secret_change_me}
+      DB_POSTGRESDB_SCHEMA: n8n
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      WEBHOOK_URL: ${WEBHOOK_URL:-http://localhost:5678/}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-gustonn_default_enc_key_change_me}
+      N8N_BASIC_AUTH_ACTIVE: ${N8N_BASIC_AUTH_ACTIVE:-true}
+      N8N_BASIC_AUTH_USER: ${N8N_BASIC_AUTH_USER:-admin}
+      N8N_BASIC_AUTH_PASSWORD: ${N8N_BASIC_AUTH_PASSWORD:-gustonn_admin_change_me}
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-Asia/Ho_Chi_Minh}
+      TZ: ${TZ:-Asia/Ho_Chi_Minh}
+      NODE_OPTIONS: "--max-old-space-size=1024"
+      MEDIA_WORKER_URL: http://media-worker:8000
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_ADMIN_CHAT_ID: ${TELEGRAM_ADMIN_CHAT_ID:-}
+      FB_PAGE_ID: ${FB_PAGE_ID:-}
+      FB_PAGE_ACCESS_TOKEN: ${FB_PAGE_ACCESS_TOKEN:-}
+      YT_ACCESS_TOKEN: ${YT_ACCESS_TOKEN:-}
+      TIKTOK_ACCESS_TOKEN: ${TIKTOK_ACCESS_TOKEN:-}
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n_workflows:/workflows:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 1536M
+        reservations:
+          cpus: "0.25"
+          memory: 512M
+    networks:
+      - tunglab_net
+
+  nocodb:
+    image: nocodb/nocodb:latest
+    container_name: tunglab-nocodb
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NC_DB: "pg://postgres:5432?u=${POSTGRES_USER:-gustonn}&p=${POSTGRES_PASSWORD:-gustonn_secret_change_me}&d=${POSTGRES_DB:-gustonn_ai}"
+      NC_AUTH_JWT_SECRET: ${NC_AUTH_JWT_SECRET:-gustonn_nocodb_jwt_change_me}
+      TZ: ${TZ:-Asia/Ho_Chi_Minh}
+    ports:
+      - "${NOCODB_PORT:-8080}:8080"
+    volumes:
+      - nocodb_data:/usr/app/data
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 1024M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+    networks:
+      - tunglab_net
+
+  media-worker:
+    build:
+      context: ./media_worker
+      dockerfile: Dockerfile
+    container_name: tunglab-media-worker
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Ho_Chi_Minh}
+      MAX_CONCURRENT_RENDERS: ${MAX_CONCURRENT_RENDERS:-1}
+      FFMPEG_THREADS: ${FFMPEG_THREADS:-2}
+      MEDIA_DATA_DIR: /data/media
+      MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-http://media-worker:8000}
+      DEFAULT_TTS_PROVIDER: ${DEFAULT_TTS_PROVIDER:-edge}
+      DEFAULT_VOICE: ${DEFAULT_VOICE:-vi-VN-NamMinhNeural}
+      DEFAULT_IMAGE_PROVIDER: ${DEFAULT_IMAGE_PROVIDER:-pillow}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-}
+      PEXELS_API_KEY: ${PEXELS_API_KEY:-}
+    ports:
+      - "${MEDIA_WORKER_PORT:-8000}:8000"
+    volumes:
+      - ./data/media:/data/media
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.00"
+          memory: 2560M
+        reservations:
+          cpus: "0.50"
+          memory: 512M
+    networks:
+      - tunglab_net
+
+volumes:
+  postgres_data:
+  n8n_data:
+  nocodb_data:
+
+networks:
+  tunglab_net:
+    driver: bridge
